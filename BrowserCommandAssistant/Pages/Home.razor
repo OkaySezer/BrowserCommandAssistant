@@ -1,0 +1,318 @@
+﻿@page "/"
+@page "/index.html"
+@inject IJSRuntime JS
+@using Microsoft.SemanticKernel
+@using Microsoft.SemanticKernel.ChatCompletion
+@using Microsoft.SemanticKernel.Connectors.Google
+@using Markdig
+@inject Kernel kernel
+
+<PageTitle>AI Command Assistant</PageTitle>
+
+<div class="chat">
+
+    <div class="header">
+        <img src="datakod.png" alt="Datakod" />
+        <span>AI Command Assistant</span>
+        <button class="reset" @onclick="ResetChat" disabled="@busy" title="Reset chat">New Chat</button>
+        <button class="history-btn" @onclick="ToggleHistory" disabled="@busy" title="Chat history">🕘</button>
+    </div>
+
+    @if (historyOpen)
+    {
+        <div class="history-panel">
+            <h3>Chat History</h3>
+            @if (history.Count == 0)
+            {
+                <p class="history-empty">No past chats yet.</p>
+            }
+            @foreach (var session in history)
+            {
+                <button class="history-row" @onclick="() => RestoreChat(session)">@session.Title</button>
+            }
+        </div>
+    }
+
+    <div class="message-area" id="message-area">
+        @foreach (var message in messages)
+        {
+            var mine = message.Sender == "You";
+            <div class="row @(mine ? "right" : "left")">
+                <div class="bubble @(mine ? "mine" : "ai")">
+                    @if (!mine)
+                    {
+                        <span class="label">AI ASSISTANT</span>
+                    }
+                    @if (mine)
+                    {
+                        <p>@message.Text</p>
+                    }
+                    else
+                    {
+                        <div class="ai-content">@((MarkupString)Markdown.ToHtml(message.Text))</div>
+                    }
+                </div>
+            </div>
+        }
+        @if (busy)
+        {
+            <div class="row left">
+                <div class="bubble ai">
+                    <span class="label">AI ASSISTANT</span>
+                    <p class="thinking">Thinking<span>.</span><span>.</span><span>.</span></p>
+                </div>
+            </div>
+        }
+    </div>
+
+    @if (selectedImage != null)
+    {
+        <div class="image-preview">
+            <img src="data:@imageType;base64,@selectedImage" />
+            <button @onclick="RemoveImage" title="Remove image">✕</button>
+        </div>
+    }
+    <div class="input-area">
+        <label class="image-add" title="Add image">
+            📎
+            <InputFile OnChange="OnImageSelected" accept="image/*" style="display:none" />
+        </label>
+        <textarea @bind="input" @bind:event="oninput" @onkeydown="HandleEnter"
+                  disabled="@busy" placeholder="Type your command here..."></textarea>
+        <button class="mic @(listening ? "active" : "")" @onclick="ToggleMicrophone" disabled="@busy" title="Voice command"> 🎤 </button>
+        <button @onclick="Send" disabled="@busy" title="Send">➤</button>
+    </div>
+
+</div>
+
+@code {
+    // Simple data-holding records.
+    // A chat message: who sent it and the text.
+    record Message(string Sender, string Text);
+
+    // An archived chat: a title and all messages.
+    record ArchivedChat(string Title, List<Message> Messages);
+
+    List<Message> messages = new();      // all messages on screen
+    string input = "";                   // text in the box
+    bool busy = false;                   // is the model generating a reply?
+    List<ArchivedChat> history = new();  // archived past chats
+    bool historyOpen = false;            // is the history panel open?
+    // for image understanding
+    string? selectedImage = null;        // selected image as base64 (null if none selected)
+    string? imageType = null;            // type of the selected image
+
+    // Persistent instruction telling the model who it is. Sent as the first message of the
+    // ChatHistory with the system role; automatically prepended to every request. 
+    const string SystemPrompt = @"
+You are a browser command assistant. The user is working on the web page in the
+currently ACTIVE tab of the browser. Answer in English, briefly and clearly.
+
+VERY IMPORTANT - WHERE TO WRITE THE ANSWER:
+- ALWAYS write the answer to the chat (as plain text).
+- NEVER show the answer with alert(), confirm(), prompt() or console.log().
+- Using these functions is STRICTLY forbidden.
+- If a date is needed, get today's date and use it, but do not print it to the screen.
+
+THERE ARE TWO KINDS OF REQUESTS:
+
+1) INFORMATION / ANALYSIS / SUMMARY / CALCULATION requests (e.g. 'the best-selling
+   product', 'calculate the total', 'summarize this page'):
+   - Only READ the page with the ReadPage tool.
+   - Analyze the data yourself and write the result as a clear, readable sentence/list
+     to the CHAT. Do NOT use RunCode for these requests.
+
+2) PAGE-CHANGE requests (adding, filling forms, clicking, deleting, updating):
+   - First inspect the HTML with ReadPage and find the correct ids and selectors.
+   - Then use RunCode to perform the action by writing raw JavaScript. Example:
+     document.getElementById('...').value = '...'; and call .click() if needed.
+   - Do NOT use alert to SHOW the result inside JavaScript; after doing the action,
+     explain what you did to the CHAT as plain text.
+
+Do not ask the user 'where should I add it?'; the target is always the page in the
+active tab. Do not make up things you are not sure about.
+        ";
+
+    // The conversation memory. `messages` is for the SCREEN; this one is for the MODEL.
+    ChatHistory chatHistory = new(SystemPrompt);
+
+    // Runs when Home is created (popup opens). Loads saved messages/history from the JS side.
+    protected override async Task OnInitializedAsync()
+    {
+        messages = await JS.InvokeAsync<List<Message>>("loadMessages") ?? new();
+        history = await JS.InvokeAsync<List<ArchivedChat>>("loadHistory") ?? new();
+    }
+
+    // Save the current messages via the JS side ("saveMessages").
+    Task Save() => JS.InvokeVoidAsync("saveMessages", messages).AsTask();
+
+    // Reset the chat (called from the "New Chat" button).
+    async Task ResetChat()
+    {
+        await Archive();                              // archive first
+        messages.Clear();                             // clear the in-memory messages
+        chatHistory = new ChatHistory(SystemPrompt);  // clear the model's memory
+        await JS.InvokeVoidAsync("clearMessages");    // clear the saved messages on the JS side
+    }
+
+    // Save the archived history to disk via the JS side ("saveHistory").
+    Task SaveHistory() => JS.InvokeVoidAsync("saveHistory", history).AsTask();
+
+    // Toggle the history panel open/closed.
+    void ToggleHistory() => historyOpen = !historyOpen;
+
+    // Archive the current chat.
+    async Task Archive()
+    {
+        if (messages.Count == 0) return; // nothing to archive if the chat is empty
+
+        var firstQuestion = messages.FirstOrDefault(m => m.Sender == "You")?.Text ?? "Chat"; // your first message
+        var title = firstQuestion.Length > 30 ? firstQuestion.Substring(0, 30) + "..." : firstQuestion; // first 30 chars
+
+        history.Insert(0, new ArchivedChat(title, new List<Message>(messages))); // add at the top
+        await SaveHistory();
+    }
+
+    async Task RestoreChat(ArchivedChat session)
+    {
+        await Archive(); // archive the on-screen chat so it isn't lost
+        messages = new List<Message>(session.Messages); // load the selected past chat onto the screen
+        // Rebuild the model memory from the old messages (keep it in sync with the screen).
+        chatHistory = new ChatHistory(SystemPrompt);
+        foreach (var m in session.Messages)
+        {
+            if (m.Sender == "You")
+                chatHistory.AddUserMessage(m.Text);      // your messages → user role
+            else
+                chatHistory.AddAssistantMessage(m.Text); // model replies → assistant role
+        }
+        history.Remove(session); // remove from history since it's now the active chat
+        historyOpen = false;     // close the history panel
+        await Save();
+        await SaveHistory();
+    }
+
+    // Called when Send or Enter is pressed. Sends the question (and image) to SK and writes the reply.
+    async Task Send()
+    {
+        // if there's no text and no image, do nothing
+        if (string.IsNullOrWhiteSpace(input) && selectedImage == null) return;
+
+        messages.Add(new Message("You", string.IsNullOrWhiteSpace(input) ? "[Image sent]" : input));
+        var question = input;         // keep the text
+        var image = selectedImage;    // keep the image
+        var imgType = imageType;      // keep the image type
+        input = "";                   // clear the box
+        selectedImage = null;         // clear the image
+        imageType = null;             // clear the image type
+        busy = true;                  // lock the UI
+        await Save();
+        // Send the message to the model and get the reply here.
+        try
+        {
+            var chatService = kernel.GetRequiredService<IChatCompletionService>();
+
+            if (image == null) // no image
+            {
+                chatHistory.AddUserMessage(question);
+            }
+            else // there is an image
+            {
+                // Send the image to the model as a base64 string so it can interpret it.
+                var bytes = Convert.FromBase64String(image);
+                chatHistory.AddUserMessage([
+                    new TextContent(string.IsNullOrWhiteSpace(question) ? "[Interpret this image]" : question),
+                    new ImageContent(bytes, imgType)
+                    ]);
+            }
+
+            var settings = new GeminiPromptExecutionSettings
+            {
+                // AutoInvokeKernelFunctions: let the model call the tools automatically.
+                ToolCallBehavior = GeminiToolCallBehavior.AutoInvokeKernelFunctions
+            };
+
+            // Send the history to the model and get the reply.
+            var response = await chatService.GetChatMessageContentAsync(
+                chatHistory,
+                executionSettings: settings,
+                kernel: kernel);
+
+            var text = response.Content ?? "";
+            chatHistory.AddAssistantMessage(text);
+            messages.Add(new Message("Assistant", text)); // write to the screen
+        }
+        catch (Exception error)
+        {
+            messages.Add(new Message("Assistant", "Error: " + error.Message));
+        }
+
+        busy = false;   // unlock
+        await Save();
+    }
+
+    async Task HandleEnter(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !e.ShiftKey) await Send();
+    }
+
+    // Voice command with the microphone
+
+    bool listening = false;
+    DotNetObjectReference<Pages.Home>? selfRef; // needed for the JS callback
+
+    async Task ToggleMicrophone()
+    {
+        if (listening) // if listening, this press means stop
+        {
+            await JS.InvokeVoidAsync("stopSpeech");
+            return;
+        }
+        else // if not listening, this press means start
+        {
+            selfRef ??= DotNetObjectReference.Create(this);
+            listening = true;
+            await JS.InvokeVoidAsync("startSpeech", selfRef); // start the mic; results come back via callback
+        }
+    }
+
+    [JSInvokable] // called back from JS
+    public void OnSpeechText(string text) // live text coming from JS, written into the box
+    {
+        input = text;
+        StateHasChanged(); // refresh the UI
+    }
+
+    [JSInvokable]
+    public async Task OnSpeechError(string error)
+    {
+        listening = false;
+        if (error == "not-allowed") await JS.InvokeVoidAsync("openTab", "mic-permission.html"); // no permission → open the page
+        StateHasChanged();
+    }
+
+    [JSInvokable] // called back from JS
+    public void OnSpeechEnd()
+    {
+        listening = false;
+        StateHasChanged();
+    }
+
+    // Called when an image is selected (InputFile's OnChange event).
+    async Task OnImageSelected(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file == null) return;
+        imageType = file.ContentType;
+        using var stream = file.OpenReadStream(5 * 1024 * 1024); // read up to 5 MB
+        using var memory = new MemoryStream();
+        await stream.CopyToAsync(memory);
+        selectedImage = Convert.ToBase64String(memory.ToArray()); // collected bytes → base64 string
+    }
+
+    void RemoveImage()
+    {
+        selectedImage = null;
+        imageType = null;
+    }
+}

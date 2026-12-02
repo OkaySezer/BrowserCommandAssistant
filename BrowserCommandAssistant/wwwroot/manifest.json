@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "AI Command Assistant (Gemini)",
+  "version": "0.3.0",
+  "description": "A Gemini-powered browser command assistant.",
+  "icons": {
+    "16": "datakod.png",
+    "32": "datakod.png",
+    "48": "datakod.png",
+    "128": "datakod.png"
+  },
+  "action": {
+    "default_popup": "index.html",
+    "default_icon": {
+      "16": "northstar.png",
+      "32": "northstar.png",
+      "48": "northstar.png",
+      "128": "northstar.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [ "tabs", "storage", "activeTab", "scripting" ],
+  "host_permissions": [ "https://generativelanguage.googleapis.com/*" ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  }
+}

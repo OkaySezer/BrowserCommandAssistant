@@ -1,0 +1,8 @@
+bin/
+obj/
+.vs/
+*.user
+**/wwwroot/appsettings.json
+# Local API test payloads (not part of the project)
+r1.json
+tools.json

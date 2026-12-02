@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NoWarn>$(NoWarn);SKEXP0070</NoWarn>
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Markdig" Version="1.3.2" />
+		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="8.0.26" />
+		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="8.0.26" PrivateAssets="all" />
+		<PackageReference Include="Microsoft.SemanticKernel" Version="1.78.0" />
+		<PackageReference Include="Microsoft.SemanticKernel.Connectors.Google" Version="1.78.0-alpha" />
+	</ItemGroup>
+
+	<!-- Chrome extensions can't load folders whose name starts with "_". After publishing, rename wwwroot/_framework to wwwroot/framework. -->
+	<Target Name="ChromeCompat" AfterTargets="Publish">
+		<ItemGroup>
+			<FrameworkFiles Include="$(PublishDir)wwwroot\_framework\**\*" />
+		</ItemGroup>
+		<RemoveDir Directories="$(PublishDir)wwwroot\framework" />
+		<Copy SourceFiles="@(FrameworkFiles)" DestinationFiles="@(FrameworkFiles->'$(PublishDir)wwwroot\framework\%(RecursiveDir)%(Filename)%(Extension)')" />
+		<RemoveDir Directories="$(PublishDir)wwwroot\_framework" />
+	</Target>
+
+</Project>
